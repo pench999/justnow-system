@@ -5,6 +5,20 @@
 更新対象サーバー自身のデータを引き継ぎます。
 以下は Bash で同じシェルから順番に実行してください。作業中は停止時間があります。
 
+この手順の `docker compose` は Compose V2 の表記です。Compose V1 の環境では
+`docker-compose` に置き換えます。v1.4.0タグに含まれる更新スクリプトはV2専用のため、
+V1環境ではタグを切り替えた後に、以下で修正版だけを別名で取得してください。
+
+```bash
+git fetch origin main
+git show origin/main:scripts/upgrade_v1_4_0.sh > scripts/upgrade_v1_4_0_compat.sh
+```
+
+以降の `sh scripts/upgrade_v1_4_0.sh` を
+`sh scripts/upgrade_v1_4_0_compat.sh` に置き換えます。
+アプリ本体とSQLはv1.4.0のままです。修正版はV1/V2を自動判定し、
+V1で利用できない `ps --status` は使いません。
+
 独自修正、外部DB、Composeのプロジェクト名・ファイル指定、コンテナ実行UID、
 独自ラックプラグインがある場合は、その構成に合わせて事前検証してください。
 `-p` や `-f` を普段指定している場合は、`COMPOSE_PROJECT_NAME` と `COMPOSE_FILE` を

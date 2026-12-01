@@ -9,19 +9,31 @@ case "$mode" in
   *) echo 'Usage: sh scripts/upgrade_v1_4_0.sh [--check|--apply]' >&2; exit 2 ;;
 esac
 
+if docker compose version >/dev/null 2>&1; then
+  compose() { docker compose "$@"; }
+elif command -v docker-compose >/dev/null 2>&1 && docker-compose version >/dev/null 2>&1; then
+  compose() { docker-compose "$@"; }
+else
+  echo 'Docker Compose is required (docker compose or docker-compose).' >&2
+  exit 1
+fi
+
 db_query() {
-  docker compose exec -T db sh -c '
+  compose exec -T db sh -c '
     export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
     exec mysql --batch --skip-column-names -uroot "$MYSQL_DATABASE"
   '
 }
 
 if [ "$mode" = --apply ]; then
-  running=$(docker compose ps --status running --services)
-  if printf '%s\n' "$running" | grep -Eq '^(app|web)$'; then
-    echo 'Stop app and web and take a backup before applying migrations.' >&2
-    exit 1
-  fi
+  containers=$(compose ps -q app web)
+  for container in $containers; do
+    running=$(docker inspect --format '{{.State.Running}}' "$container")
+    if [ "$running" != false ]; then
+      echo 'Stop app and web and take a backup before applying migrations.' >&2
+      exit 1
+    fi
+  done
   for migration in \
     add_host_location_column.sql \
     create_rack_group_labels_table.sql \
