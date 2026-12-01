@@ -1,5 +1,9 @@
 # JustNow System
 
+現行リリース: **v1.4.0**。
+[リリースノート](docs/releases/v1.4.0.ja.md) /
+[v1.3.0からのアップグレード手順](docs/upgrade_v1.3.0_to_v1.4.0.ja.md)。
+
 JustNow System は、livedoor/NHN Japan が公開していた **yabitz - Yet Another Business Information Tracker Z** をベースに、現在の Ruby/MySQL 環境と Docker Compose 運用に合わせて更新したホスト管理 Web アプリケーションです。
 
 オリジナル:

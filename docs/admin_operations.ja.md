@@ -51,12 +51,16 @@ docker compose logs -f app
 
 ## デプロイ手順
 
-ソースは GitHub の `main` ブランチを正とし、本番 VM 側で pull して反映します。
+本番環境は検証済みのリリースタグに固定して運用します。
+v1.3.0 から v1.4.0 への更新にはDB変更と鍵・画像領域の準備が必要です。
+以下の一般的な再ビルド手順だけでは完了しません。
+[v1.3.0 → v1.4.0 アップグレード手順](upgrade_v1.3.0_to_v1.4.0.ja.md) に従ってください。
 
 ```bash
 cd ~/justnow-system
 git status -sb
-git pull --ff-only origin main
+git fetch origin --tags
+git switch --detach v1.4.0
 docker compose build app
 docker compose up -d app web
 docker compose ps
@@ -67,7 +71,7 @@ curl -I http://127.0.0.1:9292/ybz
 
 - この構成ではソースコードを Docker image に `COPY` しているため、ソース変更後は `docker compose build app` が必要です。
 - `.env`、DB dump、ログ、秘密鍵、認証情報は Git に commit しないでください。
-- `git pull --ff-only` が失敗した場合は、VM 上に未反映のローカル変更がある可能性があります。内容を確認してから対応してください。
+- タグ切替が失敗した場合は、VM 上のローカル変更を確認し、上書きせずに対応してください。
 
 ## 再起動
 
