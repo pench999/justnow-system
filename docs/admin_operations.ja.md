@@ -134,19 +134,96 @@ docker compose exec db mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$YABITZ_DB_NAME" \
 
 ## バックアップ
 
-バックアップは `mysqldump` で取得します。
+`scripts/backup_database.sh` で、アプリを停止せずにDBの圧縮バックアップを取得できます。
+Docker Compose V2 (`docker compose`) / V1 (`docker-compose`) を自動判定します。
+LinuxのBash、gzip、sha256sum、flock、find、statが必要です。
 
 ```bash
-cd ~/justnow-system
-set -a
-. ./.env
-set +a
-mkdir -p backups
-docker compose exec db sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction "$MYSQL_DATABASE"' \
-  > "backups/justnow-$(date +%Y%m%d-%H%M%S).sql"
+cd /実際の配置先/justnow-system
+bash scripts/backup_database.sh --backup-dir /var/backups/justnow-system --keep-days 30
 ```
 
-取得した dump は、必要に応じて VM 外へ退避してください。
+v1.4.0タグにはこのスクリプトは含まれません。v1.4.0稼働中の環境では、アプリ本体を
+切り替えず、同じディレクトリでスクリプトだけを取得できます。
+
+```bash
+git fetch origin main
+git show origin/main:scripts/backup_database.sh > scripts/backup_database.sh
+bash scripts/backup_database.sh --backup-dir /var/backups/justnow-system --keep-days 30
+```
+
+保存先は初期値 `/var/backups/justnow-system`、保持期間は初期値30日です。
+`--keep-days 0` では古いファイルを削除しません。
+保存先を作成できるユーザーで実行し、既存ディレクトリを使う場合も権限を700にしてください。
+Dockerへアクセスできる必要があります。以下のcron例はroot実行を想定しています。
+
+- ファイル名: `justnow-db-YYYYMMDDTHHMMSSZ-XXXXXX.sql.gz`（UTC時刻と重複回避用文字列）。
+- SQLをgzip圧縮し、展開検証・空でないことの確認後に保存。対応する `.sha256` も作成します。
+- `--single-transaction` でInnoDBの一貫したスナップショットを取得し、routines/events/triggersも含めます。
+- 取得中のスキーマ変更は避けてください。MyISAM等の非トランザクションテーブルの整合性は保証できません。
+- パスワードはDBコンテナ内の環境変数から取得します。ホストで `.env` をsourceする必要はありません。
+- 二重実行はロックで拒否（終了コード75）。その他の失敗も0以外を返します。
+- 新しいバックアップの取得成功後のみ、保持日数を超えた同じ命名規則のバックアップとチェックサムを削除します。
+- 同じ保存先は1つのDB専用にしてください。複数環境を同じ場所へ保存すると、互いの保存世代を削除する可能性があります。
+
+### cronで毎日実行
+
+以下は毎日午前3時、30日保持の例です。時刻はcronホストのローカルタイムゾーンに従います。
+JSTで実行したい場合は `timedatectl` などでホストが `Asia/Tokyo` であることを確認します。
+既存のComposeプロジェクト名・追加ファイルの指定がある環境では、`COMPOSE_PROJECT_NAME` /
+`COMPOSE_FILE` もcrontabへ設定します。パスは絶対パスで指定してください。
+
+```bash
+touch /var/log/justnow-db-backup.log
+chmod 600 /var/log/justnow-db-backup.log
+crontab -e
+```
+
+既存のジョブを残し、次を追記します。`/実際の配置先/justnow-system` は実際の絶対パスへ置き換えます。
+
+```cron
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 3 * * * /bin/bash /実際の配置先/justnow-system/scripts/backup_database.sh --backup-dir /var/backups/justnow-system --keep-days 30 >> /var/log/justnow-db-backup.log 2>&1
+```
+
+cronの環境変数設定は他のジョブにも影響するので、既存設定がある場合は統合してください。
+ユーザー領域へComposeプラグインをインストールしている場合は、そのユーザーで実行するか、
+rootからComposeを利用できるようにしてください。ログはlogrotate等で別途ローテーションします。
+
+```bash
+crontab -l
+tail -n 30 /var/log/justnow-db-backup.log
+ls -lh /var/backups/justnow-system/
+```
+
+cronの登録だけでは失敗通知は設定されません。ログへの出力に加え、バックアップの最終更新時刻や
+ジョブの失敗を監視してください。この例では出力をログへ送るため、cronメールには届きません。
+
+### バックアップの確認と復旧
+
+```bash
+cd /var/backups/justnow-system
+# 以下は実際のファイル名に置き換えます。
+sha256sum -c justnow-db-YYYYMMDDTHHMMSSZ-XXXXXX.sql.gz.sha256
+gzip -t justnow-db-YYYYMMDDTHHMMSSZ-XXXXXX.sql.gz
+```
+
+チェックサムやgzip検証はDBとして復元できることまでは保証しません。
+定期的に隔離した検証DBへリストアして確認してください。以下はリストア先のCompose構成で実行する例です。
+既存テーブルは上書きされるため、復元先を確認し、書き込み元とapp/webを停止してから実行します。
+
+```bash
+set -euo pipefail
+gzip -cd /var/backups/justnow-system/実際のバックアップ.sql.gz | \
+  docker-compose exec -T db sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot "$MYSQL_DATABASE"'
+```
+
+V2なら `docker-compose` を `docker compose` に置き換えます。
+このスクリプトはDB専用です。画像の実ファイル（`data/host_images`）、`.env`、nginx/Basic認証設定、
+独自プラグインは別途バックアップしてください。暗号鍵はDBとは別の保護された保管先に保存します。
+DBバックアップだけでは画像や暗号化パスワードを完全復旧できません。
+ホスト故障に備えて、DBの取得済みバックアップもアクセス制限・暗号化したVM外の保管先へ退避してください。
 
 ## 空IPアドレスのクリーンアップ
 
