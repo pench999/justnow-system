@@ -132,6 +132,141 @@ docker compose exec db mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$YABITZ_DB_NAME" \
   -e "SELECT COUNT(*) FROM auth_info;"
 ```
 
+## システム全体のバックアップ
+
+`scripts/backup_system.sh` はDB・ホスト画像・アプリ設定を同じスナップショットに保存し、
+暗号鍵だけを別ディレクトリへ保存します。Compose V1/V2に対応しています。
+従来のDB専用cronジョブを使っている場合は、このジョブへ置き換えてください。
+
+### 取得と初回実行
+
+root、またはDockerと暗号鍵ファイルの読み取り権限を持つユーザーで実行します。
+v1.4.0のアプリ本体を変更せず、必要な2スクリプトだけ取得できます。
+
+```bash
+cd /実際の配置先/justnow-system
+set -e
+git fetch origin main
+git show origin/main:scripts/backup_database.sh > scripts/backup_database.sh
+git show origin/main:scripts/backup_system.sh > scripts/backup_system.sh
+
+bash scripts/backup_system.sh \
+  --backup-dir /var/backups/justnow-system \
+  --key-backup-dir /var/backups/justnow-system-keys \
+  --keep-days 30 \
+  --stop-app
+```
+
+この例はDB・画像・設定を30日保持し、鍵は削除しません。
+`--stop-app` は起動していたweb/appだけを停止し、取得後または失敗時に元の状態へ戻します。
+停止中だったサービスを勝手に起動することはありません。DBは停止しません。
+停止時間はDBと画像の容量に依存します。強制終了（SIGKILL）やホスト停止では自動復帰できないため、
+異常終了時はサービス状態も確認してください。並行する設定変更・鍵交換・外部DB書き込みジョブは避けます。
+
+停止を許容できない場合は `--stop-app` を省略できますが、DBと画像の取得時点がずれる可能性があります。
+整合性が必要な定期バックアップでは停止ありを推奨します。
+
+### 保存対象と構造
+
+```text
+/var/backups/justnow-system/justnow-system-日時-識別子/
+  database/           圧縮SQLとチェックサム
+  settings.tar.gz     設定
+  images.tar.gz       ホスト画像
+  metadata.txt        スナップショットID、UTC時刻、版、Gitコミット等
+  SHA256SUMS          ファイル検証用
+
+/var/backups/justnow-system-keys/同じスナップショットID/
+  credential_keys.json
+  SHA256SUMS
+```
+
+日時はUTCです。設定には `.env`、存在する標準Compose/overrideファイル、`docker/nginx`
+（Basic認証ファイルを含む）、`lib/yabitz/plugin/*_plugins`、`VERSION` が含まれます。
+画像は `data/host_images` の中身です。画像ディレクトリが未作成なら空の画像アーカイブを作ります。
+独自のプロジェクト内設定は `--extra-config config/custom.conf` のように追加できます（複数指定可）。
+プロジェクト外のTLS証明書・リバースプロキシ設定等は、この標準対象には含まれないため別途保管します。
+コード全体は保存しないので、復旧にはmetadataに対応するコードも必要です。
+
+鍵は既存の `/etc/justnow-system/secrets/credential_keys.json` を取得します。
+異なる配置なら `--key-file /実際の鍵ファイル` を指定します。
+鍵がない場合は失敗し、バックアップ処理中に鍵を生成・再生成しません。
+鍵が設定の保存対象へ混入するパス指定は拒否します。独自設定ファイルへ鍵を直接埋め込まないでください。
+
+保存先はプロジェクトの外に置き、両方とも他ユーザーがアクセスできない権限700にします。
+同じディレクトリ・入れ子・同じ場所を指すシンボリックリンクは拒否します。
+取得完了とチェックサム検証後にだけ正式なスナップショット名で公開します。
+2つの保存先への公開は一括トランザクションではないため、強制終了時に鍵側だけが残る場合があります。
+復旧時には同じIDの両方が揃っていることと、双方のチェックサムを確認してください。
+
+### 鍵を別ストレージへ保存
+
+上の例は別ディレクトリに分けるだけで、同じディスクの故障には対応できません。
+鍵の保存先をアクセス制限された別ストレージにする場合は、先にマウントを設定し、
+マウント未接続時のローカル保存を防ぐ `--key-mount` も指定します。
+
+```bash
+bash scripts/backup_system.sh \
+  --backup-dir /var/backups/justnow-system \
+  --key-backup-dir /mnt/secure-key-backup/justnow-system \
+  --key-mount /mnt/secure-key-backup \
+  --keep-days 30 \
+  --stop-app
+```
+
+`/mnt/secure-key-backup` は実際にマウント済みである必要があります。単にmkdirしただけでは失敗します。
+鍵のコピーは平文の鍵ファイルなので、保管先の権限・暗号化・管理者を適切に設定してください。
+DB・設定側にもDBパスワード等が含まれるため、こちらも機密情報として扱います。
+
+### 保持期間と定期実行
+
+- `--keep-days 30`: 通常のスナップショットを30日保持。0なら自動削除しません。
+- `--key-keep-days 0`: 鍵は削除しない（初期値）。設定する場合も通常バックアップより短い期間は拒否します。
+- VM外へ長期保管したDBの復旧にも古い鍵が必要です。ローカルのDB保持期間だけを基準に鍵を削除しないでください。
+- 新しい取得が成功した後にだけ、識別マーカーのある古いスナップショットを削除します。
+- 従来のDB専用スクリプトで作った単体dumpは削除対象外です。移行後、必要性を確認して別途整理してください。
+- 1つの保存先は1環境専用にします。複数の環境を同じ保存先に混在させないでください。
+
+以下はrootのcrontabへ登録する例です。既存のDB専用バックアップ行を置き換え、
+実際の絶対パスを指定します。毎日午前3時（ホストのローカル時刻）に短時間停止して取得します。
+
+```bash
+touch /var/log/justnow-backup.log
+chmod 600 /var/log/justnow-backup.log
+crontab -e
+```
+
+```cron
+0 3 * * * PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash /実際の配置先/justnow-system/scripts/backup_system.sh --backup-dir /var/backups/justnow-system --key-backup-dir /var/backups/justnow-system-keys --keep-days 30 --stop-app >> /var/log/justnow-backup.log 2>&1
+```
+
+別ストレージを使う場合は、上記も対応する `--key-backup-dir` と `--key-mount` に変更します。
+独自Compose構成ではcronにも `COMPOSE_FILE` と `COMPOSE_PROJECT_NAME` を指定してください。
+二重実行は終了コード75で拒否し、その他の失敗も非0を返します。
+cronの失敗通知は自動設定しないため、ログ・最終成功時刻を監視し、ログはlogrotate等で管理します。
+
+### 復旧の確認
+
+同じIDの通常スナップショットと鍵スナップショットを用意し、両方で以下を実行します。
+
+```bash
+cd /実際のスナップショットディレクトリ
+sha256sum -c SHA256SUMS
+```
+
+定期的に隔離環境でコード・DB・設定・画像・鍵を揃えて復旧を確認してください。
+チェックサム検証だけでは完全な復旧可能性を保証しません。既存環境へ戻す場合は更新後データが失われるため、
+まず現状を保全し、外部の書き込みジョブも停止してから実施します。
+
+1. metadataに対応するコードを取得。app/webを停止した状態で、`settings.tar.gz` をプロジェクト直下へ展開します。
+2. 新しい画像保存領域を用意し、`images.tar.gz` をその `data/host_images` へ展開します。
+3. 同じIDの鍵側の `credential_keys.json` を `/etc/justnow-system/secrets/credential_keys.json` へ権限600で復元します。
+4. 設定からDBサービスを起動し、対応する `database/*.sql.gz` をリストアします（下のDB復旧例を参照）。
+5. 画像・鍵の所有者/権限とComposeマウントを確認し、app/webを起動。画像表示とテスト用認証情報の復号を確認します。
+
+アーカイブには別サーバーのComposeプロジェクト名・ボリュームの実体やOS全体は含まれません。
+設定中のパスやDB接続先を復旧先に合わせ、誤って元環境へ接続しないよう確認してください。
+
 ## バックアップ
 
 `scripts/backup_database.sh` で、アプリを停止せずにDBの圧縮バックアップを取得できます。
