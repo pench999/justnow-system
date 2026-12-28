@@ -82,12 +82,13 @@ module Yabitz::Plugin
                     %div.rack_host_detail&= detail.call(c)
         - else
           - [front1, front2].each do |quarter|
-            - if quarter_rowspan_remaining[quarter].to_i > 0
-              - quarter_rowspan_remaining[quarter] -= 1
+            - quarter_column = quarter[-2, 2]
+            - if quarter_rowspan_remaining[quarter_column].to_i > 0
+              - quarter_rowspan_remaining[quarter_column] -= 1
             - elsif @units[quarter]
               - host = @units[quarter]
               - host_height = unit_height.call(host)
-              - quarter_rowspan_remaining[quarter] = host_height - 1
+              - quarter_rowspan_remaining[quarter_column] = host_height - 1
               %td{:rowspan => host_height, :style => style_filled, :class => host_cell_class.call(host)}
                 %div
                   %a.rack_host_name{:href => host_link.call(host), :style => style_disp}&= disp.call(host)
@@ -131,12 +132,13 @@ module Yabitz::Plugin
                     %div.rack_host_detail&= detail.call(c)
         - else
           - [rear1, rear2].each do |quarter|
-            - if quarter_rowspan_remaining[quarter].to_i > 0
-              - quarter_rowspan_remaining[quarter] -= 1
+            - quarter_column = quarter[-2, 2]
+            - if quarter_rowspan_remaining[quarter_column].to_i > 0
+              - quarter_rowspan_remaining[quarter_column] -= 1
             - elsif @units[quarter]
               - host = @units[quarter]
               - host_height = unit_height.call(host)
-              - quarter_rowspan_remaining[quarter] = host_height - 1
+              - quarter_rowspan_remaining[quarter_column] = host_height - 1
               %td{:rowspan => host_height, :style => style_filled, :class => host_cell_class.call(host)}
                 %div
                   %a.rack_host_name{:href => host_link.call(host), :style => style_disp}&= disp.call(host)
